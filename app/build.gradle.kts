@@ -196,17 +196,22 @@ val buildStubWheels = tasks.register<Zip>("buildStubWheels") {
 }
 
 // ---------------------------------------------------------------------------
-// Node.js (SPIKE): Termux's arm64 build, renamed so the APK carries it as lib*.so (tools/node_bundle.py).
+// Node.js (SPIKE): Termux's arm64 build, renamed so the APK carries it as lib*.so. Termux deletes old
+// packages, so the finished files come from this repository's node-bundle branch (tools/node_bundle.py).
 // ---------------------------------------------------------------------------
 val nodeDir = layout.buildDirectory.dir("node")
-val bundleNode = tasks.register<Exec>("bundleNode") {
-    val script = rootProject.file("tools/node_bundle.py")
-    inputs.file(script)
-    outputs.dir(nodeDir)
-    executable = (findProperty("nodeBundlePython") as String?) ?: "python3"
-    args(script.path, nodeDir.get().asFile.path)
-    // Start clean, so files a former version of the script wrote never end up in the APK.
-    doFirst { nodeDir.get().asFile.deleteRecursively() }
+val nodeZip = "node-${property("nodeVersion")}.zip"
+val nodeBundleCommit = property("nodeBundleCommit") as String
+val nodeBundleSha256 = property("nodeBundleSha256") as String
+val downloadNode = tasks.register<DownloadFile>("downloadNode") {
+    url.set("https://raw.githubusercontent.com/kodai1350-alt/Android-Python/$nodeBundleCommit/$nodeZip")
+    sha256.set(nodeBundleSha256)
+    dest.set(layout.buildDirectory.file("node-download/$nodeZip"))
+}
+// Sync, so files of a former version never end up in the APK.
+val bundleNode = tasks.register<Sync>("bundleNode") {
+    from(downloadNode.map { zipTree(it.dest.get().asFile) })
+    into(nodeDir)
 }
 
 fun generateTask(

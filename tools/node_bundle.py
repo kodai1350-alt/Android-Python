@@ -2,11 +2,17 @@
 
     python tools/node_bundle.py <out-dir>
 
+Run by hand, only to move to a new Node.js version. The app's build does not run it: Termux deletes old
+packages, so the build downloads the finished <out-dir>/node-<version>.zip from this repository's
+node-bundle branch. To update: change NODE_VERSION and PINNED, run this, commit the ZIP to that branch,
+then set nodeVersion, nodeBundleCommit and nodeBundleSha256 in gradle.properties.
+
 Writes:
   <out-dir>/jniLibs/arm64-v8a/libnodejs.so   the node executable
   <out-dir>/jniLibs/arm64-v8a/lib*.so         the libraries it needs, renamed
   <out-dir>/assets/node/npm.zip               npm (JavaScript only)
   <out-dir>/assets/node/VERSION               the Node.js version
+  <out-dir>/node-<version>.zip                all of the above, for the node-bundle branch
 
 Every package is pinned by file name and SHA-256: the build stops if Termux serves anything else (it
 also stops once Termux removes an old version; then update PINNED from its Packages index).
@@ -207,6 +213,19 @@ def main(out: Path) -> None:
             if path.startswith(npm_root):
                 z.writestr("npm/" + path[len(npm_root):], body)
     (assets / "VERSION").write_text(NODE_VERSION)
+    pack(out)
+
+
+def pack(out: Path) -> Path:
+    """Zips jniLibs and assets with fixed dates, so the same files always give the same ZIP."""
+    target = out / f"node-{NODE_VERSION}.zip"
+    with zipfile.ZipFile(target, "w") as z:
+        for path in sorted(p for top in ("assets", "jniLibs") for p in (out / top).rglob("*") if p.is_file()):
+            info = zipfile.ZipInfo(path.relative_to(out).as_posix(), (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, path.read_bytes(), compresslevel=9)
+    print(target, hashlib.sha256(target.read_bytes()).hexdigest())
+    return target
 
 
 if __name__ == "__main__":
