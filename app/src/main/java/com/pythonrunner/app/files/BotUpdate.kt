@@ -115,7 +115,7 @@ object BotUpdate {
                 val name = path.substringAfterLast('/')
                 val inNew = target.lowercase(Locale.ROOT) in incoming
                 val known = record?.get(path)
-                val secret = isAppOnly(name)
+                val secret = FolderSync.isSecret(name)
                 val memory = when {
                     isProgram(name) -> false
                     // Without a .env the bot would not start; the new version's own wins.
@@ -256,12 +256,6 @@ object BotUpdate {
         "package.json", "package-lock.json", "tsconfig.json", "pyproject.toml", "license", "dockerfile",
         ".gitignore", ".env.example", ".env.sample", ".env.template",
     )
-
-    /** Keys, sessions and databases, with the side files databases keep. */
-    private fun isAppOnly(name: String): Boolean {
-        val lower = name.lowercase(Locale.ROOT)
-        return FolderSync.isSecret(name) || listOf(".db-", ".sqlite-", ".sqlite3-").any { it in lower }
-    }
 
     /**
      * Folders holding an old version of the bot: the start file of the new version lies in them, or the file

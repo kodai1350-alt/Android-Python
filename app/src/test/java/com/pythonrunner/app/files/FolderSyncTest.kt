@@ -52,6 +52,28 @@ class FolderSyncTest {
         assertTrue(sync.pendingImports().isEmpty)
     }
 
+    @Test fun databaseSideFilesStayPrivate() {
+        listOf("bot.db-wal", "bot.db-shm", "data/a.sqlite3-journal").forEach { write(private, it, "rows") }
+        write(private, "main.py", "m")
+        sync.export()
+        sync.exportForced(listOf("bot.db-wal", "main.py"))
+        assertEquals(listOf("main.py"), shared.walkTopDown().filter { it.isFile }.map { it.name }.toList())
+    }
+
+    @Test fun aSideFileSharedByAnOlderVersionIsWithdrawnButNeverDeletedInTheBot() {
+        write(private, "main.py", "m"); write(private, "bot.db-wal", "rows")
+        write(shared, "main.py", "m"); write(shared, "bot.db-wal", "rows")
+        fun sha(text: String) = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        File(root, "manifest.txt").writeText("${sha("m")}\tmain.py\n${sha("rows")}\tbot.db-wal\n")
+        // Not "deleted in shared": bringing that in would take the file from the bot's database.
+        assertTrue(sync.pendingImports().isEmpty)
+        sync.export()
+        assertFalse(File(shared, "bot.db-wal").exists())
+        assertEquals("rows", read(private, "bot.db-wal"))
+        assertTrue(sync.pendingImports().isEmpty)
+        assertEquals("m", read(shared, "main.py"))
+    }
+
     @Test fun nothingPendingRightAfterExport() {
         write(private, "main.py", "print(1)")
         sync.export()

@@ -64,6 +64,7 @@ class FolderSync(
      */
     fun importChanges(changes: SyncChanges, beforeChange: (File, String) -> Unit = { _, _ -> }): List<String> {
         synchronized(LOCK) {
+            withdrawSecrets()
             val manifest = readManifest().toMutableMap()
             val skipped = mutableListOf<String>()
             val staging = File(manifestFile.parentFile, manifestFile.name + ".import")
@@ -102,6 +103,7 @@ class FolderSync(
     fun export() {
         synchronized(LOCK) {
             if (isSharedMissing) return
+            withdrawSecrets()
             val manifest = readManifest().toMutableMap()
             val privateFiles = files(privateDir)
             for ((path, file) in privateFiles) {
@@ -160,6 +162,7 @@ class FolderSync(
         synchronized(LOCK) {
             // A half-written folder would list every other file as deleted; wait for recreate().
             if (isSharedMissing) return
+            withdrawSecrets()
             val manifest = readManifest().toMutableMap()
             for (path in paths) {
                 if (isSecret(path.substringAfterLast('/'))) continue
@@ -196,6 +199,7 @@ class FolderSync(
      */
     fun markSynced(paths: Collection<String>) {
         synchronized(LOCK) {
+            withdrawSecrets()
             val manifest = readManifest().toMutableMap()
             for (path in paths) {
                 if (isSecret(path.substringAfterLast('/'))) continue
@@ -240,7 +244,26 @@ class FolderSync(
             .associateBy { it.relativeTo(dir).invariantSeparatorsPath }
             .filterKeys { isSafePath(it) && !BotImporter.isSkipped(it) }
 
+    /**
+     * Files an earlier version of the app shared that count as secret today: their shared copies go (unless
+     * changed there) and they are no longer tracked. The bot's own files are not touched.
+     */
+    private fun withdrawSecrets() {
+        val all = readWholeManifest()
+        val secrets = all.filterKeys { isSecret(it.substringAfterLast('/')) }
+        if (secrets.isEmpty()) return
+        for ((path, known) in secrets) {
+            val target = resolveUnder(sharedDir, path) ?: continue
+            if (target.isFile && hash(target) == known) target.delete()
+        }
+        writeManifest(all - secrets.keys)
+    }
+
+    /** What is in sync. Secrets are never part of it, or their absence would read as "deleted in shared". */
     private fun readManifest(): Map<String, String> =
+        readWholeManifest().filterKeys { !isSecret(it.substringAfterLast('/')) }
+
+    private fun readWholeManifest(): Map<String, String> =
         if (!manifestFile.isFile) emptyMap()
         else manifestFile.readLines().mapNotNull { line ->
             val tab = line.indexOf('\t')
@@ -296,6 +319,7 @@ class FolderSync(
             if (lower in setOf(".env.example", ".env.sample", ".env.template")) return false
             return lower == ".env" || lower.startsWith(".env.") ||
                 SECRET_EXTENSIONS.any { lower.endsWith(it) } ||
+                DATABASE_SIDE_FILES.any { it in lower } ||
                 SECRET_WORDS.any { it in lower }
         }
 
@@ -304,6 +328,8 @@ class FolderSync(
         private val SECRET_EXTENSIONS = listOf(
             ".session", ".session-journal", ".pem", ".key", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3",
         )
+        /** bot.db-wal, bot.db-shm, bot.sqlite3-journal: they hold rows of the database itself. */
+        private val DATABASE_SIDE_FILES = listOf(".db-", ".sqlite-", ".sqlite3-")
         private val SECRET_WORDS = listOf("secret", "token", "credential", "password")
     }
 }
