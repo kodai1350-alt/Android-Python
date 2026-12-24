@@ -56,6 +56,26 @@ class PythonRuntimeTest {
         assertTrue(rt.isInstalled())
     }
 
+    @Test fun aNewVersionOfTheAppKeepsPip() {
+        runtime().ensureInstalled()
+        val site = File(runtime().home, "lib/python3.14/site-packages")
+        listOf("pip/__init__.py", "pip-26.0.dist-info/METADATA").forEach { File(site, it).apply { parentFile!!.mkdirs(); writeText("p") } }
+        val next = runtime("3.14.9-2")
+        assertFalse(next.isPipInstalled())
+        next.ensureInstalled()
+        assertTrue(next.isPipInstalled())
+        assertTrue(File(site, "pip-26.0.dist-info/METADATA").isFile)
+        assertTrue(File(next.home, "lib/python3.14/os.py").isFile)
+    }
+
+    @Test fun pipOfAnotherPythonIsNotTaken() {
+        val old = File(runtime().home, "lib/python3.13/site-packages/pip/__init__.py").apply { parentFile!!.mkdirs(); writeText("p") }
+        val next = runtime("3.14.9-2")
+        next.ensureInstalled()
+        assertFalse(old.exists())
+        assertFalse(next.isPipInstalled())
+    }
+
     @Test fun reExtractsWhenMarkerMissing() {
         val rt = runtime()
         val broken = File(rt.home, "lib/python3.14/broken.py")

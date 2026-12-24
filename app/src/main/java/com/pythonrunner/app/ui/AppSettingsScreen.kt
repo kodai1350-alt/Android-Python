@@ -87,6 +87,8 @@ fun AppSettingsScreen(onBack: () -> Unit) {
             Text("アプリの設定", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
 
+        AppUpdateSection()
+
         Section("Pythonの準備") {
             WorkResultView(prepResult ?: if (ready) WorkResult.Done("準備完了") else WorkResult.Idle("まだ準備していません"))
             Button(enabled = !busy, onClick = {

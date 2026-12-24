@@ -53,6 +53,18 @@ class BotPartsTest {
     }
 
     @Test
+    fun theVenvPythonFollowsAnUpdateOfTheApp() {
+        val code = newCode()
+        file(code, "bot/requirements.txt")
+        val old = file(code.parentFile, "app-1/python")
+        val new = file(code.parentFile, "app-2/python")
+        // Creating links needs a privilege on some Windows setups: then there is nothing to test here.
+        if (runCatching { BotParts.linkVenvPython(File(code, "bot"), old) }.isFailure) return
+        BotParts.relinkVenvs(code, new)
+        assertEquals(new.toPath(), Files.readSymbolicLink(BotParts.venvPython(File(code, "bot")).toPath()))
+    }
+
+    @Test
     fun theVenvPythonSitsWhereStartScriptsLookForIt() {
         val code = newCode()
         assertEquals(File(code, "bot/.venv/bin/python"), BotParts.venvPython(File(code, "bot")))

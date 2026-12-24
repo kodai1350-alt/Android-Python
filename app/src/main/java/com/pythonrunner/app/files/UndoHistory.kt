@@ -23,5 +23,9 @@ class UndoHistory(private val max: Int = 20) {
     @Synchronized
     fun contains(op: FileOp): Boolean = op in ops
 
+    /** After an update no entry fits the files any more: nothing here can be undone. */
+    @Synchronized
+    fun clear() = ops.clear()
+
     val size: Int @Synchronized get() = ops.size
 }

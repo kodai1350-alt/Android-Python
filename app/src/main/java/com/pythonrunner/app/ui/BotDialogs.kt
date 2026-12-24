@@ -158,6 +158,7 @@ fun rememberBotActions(): BotActions {
                         // What the shared changes replace or delete goes to the bin, so it can come back.
                         val bin = BotController.trash(context, id)
                         val skipped = sync?.importChanges(changes) { f, p -> bin.put(f, p) }.orEmpty()
+                        BotController.noteEdited(context, id, changes.added + changes.modified)
                         BotController.store(context, id).forgetMissingMain()  // the file to run first may be gone
                         BotController.declinedChanges.remove(id)
                         BotController.recheck(id)

@@ -42,6 +42,16 @@ class FolderSyncTest {
         assertFalse(File(shared, "data/secure.key").exists())
     }
 
+    @Test fun aFileGoneOnBothSidesIsForgotten() {
+        write(private, "old.py", "x")
+        write(private, "main.py", "m")
+        sync.export()
+        File(private, "old.py").delete()
+        File(shared, "old.py").delete()
+        sync.export()
+        assertTrue(sync.pendingImports().isEmpty)
+    }
+
     @Test fun nothingPendingRightAfterExport() {
         write(private, "main.py", "print(1)")
         sync.export()

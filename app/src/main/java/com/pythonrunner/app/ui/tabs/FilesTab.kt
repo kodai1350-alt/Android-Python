@@ -14,6 +14,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,10 +71,12 @@ fun FilesTab(
     var hasStorage by remember { mutableStateOf(BotController.hasSharedStorageAccess(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { hasStorage = BotController.hasSharedStorageAccess(context) }
     val requestStorage = rememberStorageRequest { hasStorage = BotController.hasSharedStorageAccess(context) }
-    val importBusy = importState is ImportState.Working || importState is ImportState.Confirm || importState is ImportState.ChooseName
+    val importBusy = importState.isBusy
     val running = status == BotStatus.RUNNING || status == BotStatus.STARTING
     var path by rememberSaveable(botId) { mutableStateOf("") }
     val canImport = !importBusy && !workBusy
+    // The open folder may be gone (an update removed the old version's folder): back to the top.
+    LaunchedEffect(filesVersion) { if (path.isNotEmpty() && !java.io.File(store.codeDir, path).isDirectory) path = "" }
 
     Text(
         mainFile?.let { "▶ 最初に実行: $it" } ?: "最初に実行するファイルがまだ選ばれていません",
@@ -101,7 +104,7 @@ fun FilesTab(
     }
     Box {
         var replaceOpen by remember { mutableStateOf(false) }
-        OutlinedButton(enabled = canImport, onClick = { replaceOpen = true }) { Text("🔄 Botをまるごと入れ替える", fontSize = 13.sp) }
+        OutlinedButton(enabled = canImport, onClick = { replaceOpen = true }) { Text("🔄 新しい版に更新する（記憶は残ります）", fontSize = 13.sp) }
         DropdownMenu(expanded = replaceOpen, onDismissRequest = { replaceOpen = false }) {
             DropdownMenuItem(text = { Text("フォルダを選ぶ") }, onClick = { replaceOpen = false; onImportStarted(); imports.replaceBot(botId, false) })
             DropdownMenuItem(text = { Text("ZIPを選ぶ") }, onClick = { replaceOpen = false; onImportStarted(); imports.replaceBot(botId, true) })
@@ -131,7 +134,7 @@ fun FilesTab(
     Help("files", prefs) {
         Text(
             "PC のエクスプローラーと同じように使えます。タップで選び、もう一度タップで開きます。長押しは右クリックと同じメニューです。" +
-                "削除したものは「ごみ箱」から戻せます。PC で直したフォルダは『フォルダを取り込む』か『Botをまるごと入れ替える』で入れます。",
+                "削除したものは「ごみ箱」から戻せます。Botの新しい版は『新しい版に更新する』で入れます。Botの記憶は残り、前の版はごみ箱に入ります。",
             fontSize = 12.sp, color = Color.DarkGray,
         )
     }

@@ -15,7 +15,7 @@ data class ImportPlan(
     val files: List<String>,
     val overwrites: List<String>,
     val bytes: Long,
-    /** Files already in the bot (under the import's scope) that the import does not bring: kept unless removed. */
+    /** Files of the bot that an update takes away (its old version; see BotUpdate). */
     val extras: List<String> = emptyList(),
 )
 
@@ -109,30 +109,12 @@ object BotImporter {
         return count
     }
 
-    /**
-     * What importing [staging] into [botDir] would do. With a [scope] ("" for the whole bot, "player" for
-     * one folder) it also lists the bot's files there that the import lacks; installed parts and
-     * app-only files (keys, sessions, databases) are never among them.
-     */
-    fun plan(staging: File, botDir: File, scope: String? = null): ImportPlan {
+    /** What importing [staging] into [botDir] would do: files of other names stay as they are. */
+    fun plan(staging: File, botDir: File): ImportPlan {
         val files = filesIn(staging)
         // Like Windows: every taken name counts, whatever the content, and letter case does not tell names apart.
         val overwrites = files.filter { existingFile(botDir, it) != null }
-        val extras = if (scope == null) emptyList() else extrasIn(botDir, scope, files.toSet())
-        return ImportPlan(files, overwrites, files.sumOf { File(staging, it).length() }, extras)
-    }
-
-    private fun extrasIn(botDir: File, scope: String, incoming: Set<String>): List<String> {
-        val top = under(botDir, scope)
-        if (!top.isDirectory) return emptyList()
-        return top.walkTopDown()
-            // A link to a folder elsewhere is never entered: 消す must not reach files outside the bot.
-            .onEnter { it == top || it.name !in SKIPPED_FOLDERS && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
-            .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
-            .map { it.relativeTo(botDir).invariantSeparatorsPath }
-            .filter { it !in incoming && !isSkipped(it) && !FolderSync.isSecret(it.substringAfterLast('/')) }
-            .sorted()
-            .toList()
+        return ImportPlan(files, overwrites, files.sumOf { File(staging, it).length() })
     }
 
     /** The bot's file that [path] would replace: the same name in the same folder, ignoring letter case. */
@@ -202,14 +184,14 @@ object BotImporter {
         // A rollback that itself died left originals saved aside: put them back before anything else,
         // or this import's marker would replace that one and its cleanup would delete them.
         if (File(backup, MARKER).isFile) restoreFromMarker(botDir, backup)
+        val removing = remove.filter { it in plan.extras && File(botDir, it).isFile }
         for (path in plan.files) {
             val target = File(botDir, path)
             if (target.isDirectory) throw IOException("「$path」は同じ名前のフォルダがあるため取り込めません")
-            if (ancestors(path).any { File(botDir, it).isFile }) {
+            if (ancestors(path).any { it !in removing && File(botDir, it).isFile }) {
                 throw IOException("「$path」は途中の名前と同じファイルがあるため取り込めません")
             }
         }
-        val removing = remove.filter { it in plan.extras && File(botDir, it).isFile }
         // A file of another letter case is moved aside too, so the two never stand side by side.
         val replacing = plan.files.mapNotNull { existingFile(botDir, it) }
         val existing = (replacing + removing).distinct()
@@ -360,7 +342,7 @@ object BotImporter {
         open().use { input -> target.outputStream().use { input.copyTo(it) } }
     }
 
-    private fun liftSingleTopFolder(staging: File) {
+    internal fun liftSingleTopFolder(staging: File) {
         val top = staging.listFiles().orEmpty()
         if (top.size != 1 || !top[0].isDirectory) return
         // Renamed first, so a child with the folder's own name cannot collide with it.

@@ -25,7 +25,7 @@ class PythonRuntime(
 
     fun isInstalled(): Boolean = marker.isFile && marker.readText() == version
 
-    /** True once pip has been bootstrapped into the current extraction (re-extraction removes it). */
+    /** True once pip has been bootstrapped; a new version of the app takes it along (see [ensureInstalled]). */
     fun isPipInstalled(): Boolean =
         isInstalled() && File(home, "lib").listFiles()?.any { File(it, "site-packages/pip").isDirectory } == true
 
@@ -44,9 +44,21 @@ class PythonRuntime(
         for (name in BUNDLED_WHEELS) {
             openAsset("python/wheels/$name").use { input -> File(stagingWheels, name).outputStream().use { input.copyTo(it) } }
         }
+        keepPip(staging)
         File(staging, marker.name).writeText(version)
         home.deleteRecursively()
         if (!staging.renameTo(home)) throw IOException("Could not move $staging to $home")
+    }
+
+    /** An update of the app must not undo 「Pythonの準備」: pip moves over when it is for the same Python. */
+    private fun keepPip(staging: File) {
+        for (lib in File(home, "lib").listFiles().orEmpty()) {
+            if (!File(staging, "lib/${lib.name}").isDirectory) continue
+            val to = File(staging, "lib/${lib.name}/site-packages").apply { mkdirs() }
+            File(lib, "site-packages").listFiles().orEmpty()
+                .filter { (it.name == "pip" || it.name.startsWith("pip-")) && !File(to, it.name).exists() }
+                .forEach { it.renameTo(File(to, it.name)) }
+        }
     }
 
     fun command(vararg args: String): List<String> = listOf(executable.path, *args)

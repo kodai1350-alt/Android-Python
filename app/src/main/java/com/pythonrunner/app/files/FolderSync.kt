@@ -131,6 +131,8 @@ class FolderSync(
             val emptied = mutableSetOf<File>()
             for (path in manifest.keys.toList() - privateFiles.keys) {
                 val target = File(sharedDir, path)
+                // Gone on both sides: nothing left to tell anyone about.
+                if (!target.exists()) manifest.remove(path)
                 if (target.isFile && hash(target) == manifest[path]) {
                     target.delete()
                     manifest.remove(path)

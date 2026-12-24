@@ -23,6 +23,7 @@ import com.pythonrunner.app.bot.NameCheck
 import com.pythonrunner.app.bot.SpikeMigration
 import com.pythonrunner.app.files.BotImporter
 import com.pythonrunner.app.files.BotSpace
+import com.pythonrunner.app.files.BotUpdate
 import com.pythonrunner.app.files.Clash
 import com.pythonrunner.app.files.FileOp
 import com.pythonrunner.app.files.FileOps
@@ -31,12 +32,15 @@ import com.pythonrunner.app.files.Move
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.pythonrunner.app.files.TrashEntry
+import com.pythonrunner.app.files.UpdatePlan
 import com.pythonrunner.app.files.UndoHistory
 import com.pythonrunner.app.files.FileNames
 import com.pythonrunner.app.files.Resolution
 import com.pythonrunner.app.files.Trash
+import com.pythonrunner.app.files.FileTree
 import com.pythonrunner.app.files.FolderSync
 import com.pythonrunner.app.files.ImportPlan
+import com.pythonrunner.app.files.ImportRecord
 import com.pythonrunner.app.files.LeftoverFiles
 import com.pythonrunner.app.files.SafTree
 import com.pythonrunner.app.files.SharedFolders
@@ -66,18 +70,12 @@ import kotlinx.coroutines.launch
 sealed interface ImportState {
     data object Idle : ImportState
     data class Working(val percent: Int) : ImportState
-    /** Some existing files would be replaced: waiting for 上書きして取り込む. */
-    /**
-     * The import needs an answer first. [wholeBot]: 「Botをまるごと入れ替える」 (same names are replaced, the
-     * files the new ones lack are asked about); otherwise the taken names ([clashes]) get 「ファイルの置換または
-     * スキップ」 for the folder [folderLabel].
-     */
-    data class Confirm(
-        val plan: ImportPlan,
-        val wholeBot: Boolean = false,
-        val clashes: List<Clash> = emptyList(),
-        val folderLabel: String = "",
-    ) : ImportState
+    /** Names are taken: [clashes] get 「ファイルの置換またはスキップ」 for the folder [folderLabel]. */
+    data class Confirm(val plan: ImportPlan, val clashes: List<Clash>, val folderLabel: String) : ImportState
+    /** The picked folder or ZIP looks like a whole bot: a new version of bot [name], or just one more folder in it? */
+    data class AskUpdate(val name: String) : ImportState
+    /** An update of a bot is staged: what stays and what goes, to check. */
+    data class ConfirmUpdate(val plan: UpdatePlan) : ImportState
     /** A new bot's files are staged: waiting for its name (追加する). */
     data class ChooseName(val suggested: String, val error: String? = null) : ImportState
     data class Done(
@@ -86,8 +84,13 @@ sealed interface ImportState {
         val requirements: String?,
         val botWasRunning: Boolean,
         val isNewBot: Boolean,
+        /** The bot was updated to a new version, its memory kept. */
+        val isUpdate: Boolean = false,
     ) : ImportState
     data class Failed(val message: String) : ImportState
+
+    /** Under way or waiting for an answer: no other import can start. */
+    val isBusy: Boolean get() = this !is Idle && this !is Done && this !is Failed
 }
 
 /** One bot's run state as the screens show it. */
@@ -149,6 +152,19 @@ object BotController {
         newStaging(app).deleteRecursively()
         refreshBots(app)
         ready = true
+        // After an update of the app: Python and Node.js as this version has them, pip and the bots' parts kept.
+        thread(name = "after-update") {
+            val rt = runtime(app)
+            if (rt.home.isDirectory) runCatching { rt.ensureInstalled() }
+            for (bot in registry(app).all()) runCatching { refreshLinks(app, bot.id) }
+        }
+    }
+
+    /** An update of the app moves its Python and Node.js: what a bot's parts point at follows. */
+    fun refreshLinks(context: Context, id: String) {
+        val app = context.applicationContext
+        BotParts.relinkVenvs(store(app, id).codeDir, runtime(app).executable)
+        node(app).let { if (it.isBundled() && it.home.isDirectory) it.ensureInstalled() }
     }
 
     private fun refreshBots(context: Context) {
@@ -180,9 +196,16 @@ object BotController {
         if (pending.isNotEmpty()) throw PendingChanges(botId, pending)
         val file = File(store(app, botId).codeDir, path)
         com.pythonrunner.app.files.TextFiles.save(file, text, like, force)
+        noteEdited(app, botId, listOf(path))
         runCatching { sync?.export() }
         recheck(botId)
         return file.lastModified()
+    }
+
+    /** The person changed [paths] of the bot: an update still treats them as its program, not as its memory. */
+    fun noteEdited(context: Context, botId: String, paths: Collection<String>) {
+        val s = store(context, botId)
+        runCatching { ImportRecord(s.importedFile).edited(s.codeDir, paths) }
     }
 
     /**
@@ -642,7 +665,7 @@ object BotController {
 
     /** An import is under way somewhere in the app; only one runs at a time. */
     val importBusy: Boolean
-        get() = _importState.value.let { it is ImportState.Working || it is ImportState.Confirm || it is ImportState.ChooseName }
+        get() = _importState.value.isBusy
 
     /** The bot whose folder an import is changing right now, if any. */
     fun importingBotId(): String? = if (importBusy) (target as? Target.Existing)?.id else null
@@ -680,18 +703,18 @@ object BotController {
                 if (into.isEmpty()) safe else "$into/$safe"
             }
             importPrefix = prefix
+            importPickedFolder = true
             // A new bot from a ZIP unpacked on the phone: its one inner folder is the bot.
             stageFolderFrom(app, treeUri, staging, prefix, liftSingleTop = botId == null)
         }
 
     /**
-     * 「Botをまるごと入れ替える」: the picked folder's (or ZIP's) contents become bot [botId]'s files.
-     * Its files that the new ones lack are listed in the check and kept unless the person removes them.
+     * 「新しい版に更新する」: the picked folder (or ZIP) is the new version of bot [botId]. Its files take the
+     * place of the old version's, the bot's memory stays (see [BotUpdate]).
      */
     fun replaceBot(context: Context, uri: Uri, botId: String, zip: Boolean) =
         startImport(context, uri, Target.Existing(botId)) { app, staging ->
-            importScope = ""
-            importWholeBot = true
+            importIsUpdate = true
             if (zip) stageFileFrom(app, uri, staging, "") else stageFolderFrom(app, uri, staging, "", liftSingleTop = true)
         }
 
@@ -730,10 +753,11 @@ object BotController {
         }
     }
 
-    /** Where the files being imported go inside the bot, and which part of it the check compares (null: none). */
+    /** The person picked a folder (not a file) to import. */
+    @Volatile private var importPickedFolder: Boolean = false
+    /** Where the files being imported go inside the bot. */
     @Volatile private var importPrefix: String = ""
-    @Volatile private var importScope: String? = null
-    @Volatile private var importWholeBot: Boolean = false
+    @Volatile private var importIsUpdate: Boolean = false
 
     /** 「追加する」 on a folder found in PythonRunner: it becomes the new bot's shared folder as it is. */
     fun adoptFolder(context: Context, folderName: String) {
@@ -764,8 +788,9 @@ object BotController {
         if (importBusy) return
         target = t
         importPrefix = ""
-        importScope = null
-        importWholeBot = false
+        importIsUpdate = false
+        importPickedFolder = false
+        pickedName = ""
         _importState.value = ImportState.Working(0)
         val app = context.applicationContext
         // The picker's grant ends with the activity; hold it so leaving the app does not stop the import.
@@ -792,17 +817,14 @@ object BotController {
                 importRequirements = BotImporter.requirements(staging, importPrefix)
                 when (t) {
                     is Target.Existing -> {
-                        val codeDir = store(app, t.id).codeDir
-                        val plan = BotImporter.plan(staging, codeDir, importScope)
+                        val s = store(app, t.id)
+                        // One file (.py) is never a whole bot; a folder or a ZIP with a start file on top is.
+                        val isWhole = s.mainFile != null && (importPickedFolder || pickedName.lowercase().endsWith(".zip")) &&
+                            BotUpdate.looksLikeBot(staging, importPrefix, s.mainFile)
                         when {
-                            plan.overwrites.isEmpty() && plan.extras.isEmpty() -> applyImport(app, t.id, plan, emptyList())
-                            importWholeBot -> _importState.value = ImportState.Confirm(plan, wholeBot = true)
-                            else -> _importState.value = ImportState.Confirm(
-                                plan,
-                                clashes = clashesOf(plan, staging, codeDir),
-                                folderLabel = importPrefix.substringBeforeLast('/', "").substringAfterLast('/')
-                                    .ifEmpty { name(app, t.id) ?: "" },
-                            )
+                            importIsUpdate -> planUpdate(app, t.id)
+                            isWhole -> _importState.value = ImportState.AskUpdate(name(app, t.id) ?: "")
+                            else -> planImport(app, t.id)
                         }
                     }
                     else -> {
@@ -813,6 +835,145 @@ object BotController {
                 }
             }
         }
+    }
+
+    /** An import into part of the bot: straight in, or first the question about taken names. */
+    private fun planImport(app: Context, id: String) {
+        val s = store(app, id)
+        val plan = BotImporter.plan(s.stagingDir, s.codeDir)
+        if (plan.overwrites.isEmpty()) {
+            applyImport(app, id, plan)
+        } else {
+            _importState.value = ImportState.Confirm(
+                plan,
+                clashes = clashesOf(plan, s.stagingDir, s.codeDir),
+                folderLabel = importPrefix.substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { name(app, id) ?: "" },
+            )
+        }
+    }
+
+    private fun updatePlan(s: BotStore): UpdatePlan =
+        BotUpdate.plan(s.stagingDir, s.codeDir, s.mainFile, ImportRecord(s.importedFile).read())
+
+    /** An update always shows what stays and what goes, unless the bot has no files yet. */
+    private fun planUpdate(app: Context, id: String) {
+        val s = store(app, id)
+        BotUpdate.flatten(s.stagingDir)
+        importRequirements = BotImporter.requirements(s.stagingDir)
+        val plan = updatePlan(s)
+        if (plan.items.isEmpty()) applyUpdate(app, id, plan, emptySet()) else _importState.value = ImportState.ConfirmUpdate(plan)
+    }
+
+    /** The answer to [ImportState.AskUpdate]: a new version of the bot, or a folder to put in it as it is. */
+    fun answerUpdate(context: Context, isUpdate: Boolean) {
+        if (_importState.value !is ImportState.AskUpdate) return
+        val id = (target as? Target.Existing)?.id ?: return
+        _importState.value = ImportState.Working(100)
+        val app = context.applicationContext
+        scope.launch {
+            runImport(app) {
+                if (isUpdate) {
+                    val s = store(app, id)
+                    BotUpdate.liftPrefix(s.stagingDir, importPrefix)
+                    importPrefix = ""
+                    planUpdate(app, id)
+                } else {
+                    planImport(app, id)
+                }
+            }
+        }
+    }
+
+    /** 「更新する」: [keep] are the files (as listed) to keep; keys and databases stay in any case. */
+    fun confirmUpdate(context: Context, keep: Set<String>) {
+        val state = _importState.value as? ImportState.ConfirmUpdate ?: return
+        val id = (target as? Target.Existing)?.id ?: return
+        _importState.value = ImportState.Working(100)
+        val app = context.applicationContext
+        scope.launch { runImport(app) { applyUpdate(app, id, state.plan, keep) } }
+    }
+
+    private fun applyUpdate(app: Context, id: String, shown: UpdatePlan, keep: Set<String>) {
+        val wasRunning = isRunning(id)
+        // The memory must hold still while it is carried over.
+        if (!stopForImport(app, id)) return
+        // Stopped only for the update: it runs again afterwards, with the old version if the update failed.
+        fun startAgain() = wasRunning && store(app, id).mainFile != null && runCatching { start(app, id) }.isSuccess
+        val done = try {
+            replaceVersion(app, id, shown, keep)
+        } catch (e: Exception) {
+            startAgain()
+            throw e
+        }
+        _importState.value = done.copy(botWasRunning = wasRunning && !startAgain())
+    }
+
+    /** Puts a version set aside by an update into the bin, as one folder. */
+    private fun binOldVersion(app: Context, id: String, oldVersion: File) {
+        if (!oldVersion.exists()) return
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH.mm", java.util.Locale.ROOT).format(java.util.Date())
+        trash(app, id).put(oldVersion, "前の版 $stamp")
+    }
+
+    private fun replaceVersion(app: Context, id: String, shown: UpdatePlan, keep: Set<String>): ImportState.Done {
+        val s = store(app, id)
+        // The bot may have written more since the list was shown, or while stopping: look again. What was
+        // not on the list is kept if it is memory.
+        val plan = updatePlan(s)
+        val listed = shown.items.map { it.path }.toSet()
+        val keeping = plan.items.filter { if (it.path in listed) it.path in keep else it.isMemory }.map { it.path }.toSet()
+        requireSpace(BotUpdate.bytesToCopy(plan, keeping, s.codeDir), app.filesDir)
+        val brought = plan.files.associateWith { ImportRecord.hash(File(s.stagingDir, it)) }
+        val ready = BotUpdate.prepare(plan, keeping, s.stagingDir, s.codeDir)
+        val removed = ready.plan.extras
+        val sync = sync(app, id)
+        val edited = runCatching { sync?.pendingUnder(removed) }.getOrNull().orEmpty()
+
+        s.codeDir.mkdirs()
+        // The old version goes to the bin as one folder, not as hundreds of files.
+        val oldVersion = File(s.dir, "old-version")
+        // Left by an update the app did not live to finish: it belongs in the bin too.
+        binOldVersion(app, id, oldVersion)
+        fun setAside(file: File, path: String) = FileTree.moveTree(file, File(oldVersion, path))
+        BotImporter.applyPlan(
+            ready.plan, s.stagingDir, s.codeDir, s.backupDir, remove = removed,
+            onReplaced = { file, path -> if (path !in ready.moved) setAside(file, path) },
+        )
+        // From here on the update stands; what follows must not undo it or hide it.
+        s.partsInstalled = BotUpdate.partsAfter(plan, s.partsInstalled, s.mainFile)
+        s.mainFile = plan.mainFile ?: BotImporter.pickMain(s.codeDir, s.mainFile)
+        runCatching { ImportRecord(s.importedFile).write(brought.filterKeys { path -> plan.items.none { it.target == path && it.path in keeping } }) }
+        runCatching { BotUpdate.tidy(plan, s.codeDir, removed) { file, path -> runCatching { setAside(file, path) } } }
+        runCatching {
+            val shared = sharedDir(app, id)
+            if (sync != null && shared != null) {
+                // Old files edited in the shared folder but never brought in: to the bin too, not left behind.
+                for (path in edited) {
+                    if (File(s.codeDir, path).exists()) continue
+                    File(shared, path).takeIf { it.isFile }?.let { setAside(it, "共有フォルダで変えた分/$path") }
+                }
+                sync.exportForced(ready.plan.files)
+                sync.export()
+                plan.oldFolders.forEach { BotUpdate.sweep(File(shared, it)) }
+            }
+        }
+        runCatching { binOldVersion(app, id, oldVersion) }
+        undoHistory(id).clear()
+        declinedChanges.remove(id)
+        recheck(id)
+        return ImportState.Done(id, plan.files.size, importRequirements, botWasRunning = false, isNewBot = false, isUpdate = true)
+    }
+
+    /** Stops the bot before its files are moved; false (and a message) when it would not stop. */
+    private fun stopForImport(app: Context, id: String): Boolean {
+        if (!isRunning(id)) return true
+        stop(app, id)
+        val until = System.currentTimeMillis() + 10_000
+        while (isRunning(id) && System.currentTimeMillis() < until) Thread.sleep(200)
+        if (!isRunning(id)) return true
+        store(app, id).stagingDir.deleteRecursively()
+        _importState.value = ImportState.Failed("Botが止まらなかったので、取り込みませんでした")
+        return false
     }
 
     private inline fun runImport(app: Context, block: () -> Unit) {
@@ -835,11 +996,8 @@ object BotController {
         Clash(path, existing.length(), existing.lastModified(), incoming.length(), incoming.lastModified())
     }
 
-    /**
-     * 取り込む after the check: [resolution] answers the taken names (a whole-bot replace always replaces),
-     * [removeExtras] deletes the bot's files the new ones lack. Whatever is replaced or deleted goes to the bin.
-     */
-    fun confirmImport(context: Context, resolution: Resolution, removeExtras: Boolean) {
+    /** 取り込む after the check: [resolution] answers the taken names. Whatever is replaced goes to the bin. */
+    fun confirmImport(context: Context, resolution: Resolution) {
         val state = _importState.value as? ImportState.Confirm ?: return
         val id = (target as? Target.Existing)?.id ?: return
         _importState.value = ImportState.Working(100)
@@ -847,8 +1005,7 @@ object BotController {
         scope.launch {
             runImport(app) {
                 val s = store(app, id)
-                val plan = if (state.wholeBot) state.plan else BotImporter.resolve(state.plan, s.stagingDir, s.codeDir, resolution)
-                applyImport(app, id, plan, if (removeExtras) plan.extras else emptyList())
+                applyImport(app, id, BotImporter.resolve(state.plan, s.stagingDir, s.codeDir, resolution))
             }
         }
     }
@@ -856,31 +1013,16 @@ object BotController {
     /** The bot's recycle bin. */
     fun trash(context: Context, id: String): Trash = Trash(store(context, id).trashDir)
 
-    private fun applyImport(app: Context, id: String, plan: ImportPlan, remove: List<String>) {
+    private fun applyImport(app: Context, id: String, plan: ImportPlan) {
         val s = store(app, id)
         val wasRunning = isRunning(id)
-        // Removing files under a running bot could take its data away while it uses it: stop it first
-        // (the screen then offers to start it again, as after any import into a running bot).
-        if (remove.isNotEmpty() && wasRunning) {
-            stop(app, id)
-            val until = System.currentTimeMillis() + 10_000
-            while (isRunning(id) && System.currentTimeMillis() < until) Thread.sleep(200)
-            if (isRunning(id)) {
-                s.stagingDir.deleteRecursively()
-                _importState.value = ImportState.Failed("Botが止まらなかったので、取り込みませんでした")
-                return
-            }
-        }
         s.codeDir.mkdirs()
         val bin = trash(app, id)
-        BotImporter.applyPlan(plan, s.stagingDir, s.codeDir, s.backupDir, remove = remove, onReplaced = { f, p -> bin.put(f, p) })
+        val brought = plan.files.associateWith { ImportRecord.hash(File(s.stagingDir, it)) }
+        BotImporter.applyPlan(plan, s.stagingDir, s.codeDir, s.backupDir, onReplaced = { f, p -> bin.put(f, p) })
+        runCatching { ImportRecord(s.importedFile).add(brought) }
         // The shared copy follows at once, so the automatic check does not offer its old files back.
-        runCatching {
-            val sync = sync(app, id)
-            sync?.exportForced(plan.files)
-            // Removed files leave the shared folder too, unless they were edited there.
-            if (remove.isNotEmpty()) sync?.export()
-        }
+        runCatching { sync(app, id)?.exportForced(plan.files) }
         recheck(id)
         s.mainFile = BotImporter.pickMain(s.codeDir, s.mainFile)
         _importState.value = ImportState.Done(id, plan.files.size, importRequirements, wasRunning, isNewBot = false)
@@ -922,7 +1064,12 @@ object BotController {
                 val staging = newStaging(app)
                 s.codeDir.mkdirs()
                 val plan = BotImporter.plan(staging, s.codeDir)
+                // A folder found in PythonRunner may be a bot that already ran, with memory in it: then only its
+                // program files are recorded as brought.
+                val brought = plan.files.filter { adopting == null || BotUpdate.isProgram(it) }
+                    .associateWith { ImportRecord.hash(File(staging, it)) }
                 BotImporter.applyPlan(plan, staging, s.codeDir, s.backupDir)
+                runCatching { ImportRecord(s.importedFile).write(brought) }
                 runCatching {
                     val sync = sync(app, entry.id)
                     if (adopting != null) sync?.markSynced(plan.files) else sync?.exportForced(plan.files)
@@ -944,7 +1091,7 @@ object BotController {
     /** やめる: nothing in any bot folder or shared folder changes. */
     fun cancelImport(context: Context) {
         val state = _importState.value
-        if (state !is ImportState.Confirm && state !is ImportState.ChooseName) return
+        if (!state.isBusy || state is ImportState.Working) return
         val app = context.applicationContext
         val staging = stagingFor(app, target)
         _importState.value = ImportState.Idle

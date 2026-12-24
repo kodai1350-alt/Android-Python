@@ -314,24 +314,7 @@ class BotImporterTest {
     @Test fun folderLandsUnderItsNameInTheOpenFolder() {
         val bot = File(root, "bot").apply { mkdirs() }
         BotImporter.stageTree(tree("src/a.js" to "a", "package.json" to "{}"), staging, prefix = "player")
-        assertEquals(listOf("player/package.json", "player/src/a.js"), BotImporter.plan(staging, bot, scope = "player").files)
-    }
-
-    @Test fun extrasAreTheOldFilesTheNewFolderLacks() {
-        val bot = File(root, "bot")
-        write(bot, "player/old.js")
-        write(bot, "player/node_modules/x/i.js")
-        write(bot, "bot/x.py")
-        BotImporter.stageTree(tree("package.json" to "{}"), staging, prefix = "player")
-        assertEquals(listOf("player/old.js"), BotImporter.plan(staging, bot, scope = "player").extras)
-        assertEquals(emptyList(), BotImporter.plan(staging, bot).extras)
-    }
-
-    @Test fun replacingTheWholeBotKeepsKeysAndPartsOutOfExtras() {
-        val bot = File(root, "bot")
-        listOf("data/secure.key", "data/sounds.dat", "bot/.venv/bin/python", ".env", "Start.py").forEach { write(bot, it) }
-        BotImporter.stageTree(tree("Start.py" to "new", ".env" to "T=1"), staging)
-        assertEquals(listOf("data/sounds.dat"), BotImporter.plan(staging, bot, scope = "").extras)
+        assertEquals(listOf("player/package.json", "player/src/a.js"), BotImporter.plan(staging, bot).files)
     }
 
     @Test fun removedExtrasGoAndComeBackOnRollback() {
@@ -339,7 +322,7 @@ class BotImporterTest {
         val backup = File(root, "backup")
         write(bot, "player/old.js", "old")
         BotImporter.stageTree(tree("package.json" to "{}"), staging, prefix = "player")
-        val plan = BotImporter.plan(staging, bot, scope = "player")
+        val plan = BotImporter.plan(staging, bot).copy(extras = listOf("player/old.js"))
         var moves = 0
         assertFailsWith<IllegalStateException> {
             BotImporter.applyPlan(plan, staging, bot, backup, remove = plan.extras, move = { from, to ->
@@ -367,20 +350,9 @@ class BotImporterTest {
         val bot = File(root, "bot")
         write(bot, "player", "a file")
         BotImporter.stageTree(tree("package.json" to "{}"), staging, prefix = "player")
-        val plan = BotImporter.plan(staging, bot, scope = "player")
+        val plan = BotImporter.plan(staging, bot)
         assertFailsWith<java.io.IOException> { BotImporter.applyPlan(plan, staging, bot, File(root, "backup")) }
         assertEquals("a file", File(bot, "player").readText())
-    }
-
-    @Test fun extrasNeverReachThroughALinkOutOfTheBot() {
-        val bot = File(root, "bot")
-        val outside = File(root, "outside").apply { mkdirs() }
-        write(outside, "precious.txt")
-        write(bot, "Start.py")
-        // Creating links needs a privilege on some Windows setups: then there is nothing to test here.
-        if (runCatching { Files.createSymbolicLink(File(bot, "linked").toPath(), outside.toPath()) }.isFailure) return
-        BotImporter.stageTree(tree("Start.py" to "new"), staging)
-        assertEquals(emptyList(), BotImporter.plan(staging, bot, scope = "").extras)
     }
 
     @Test fun aFolderHoldingOnlyOneFolderIsLiftedLikeAZip() {

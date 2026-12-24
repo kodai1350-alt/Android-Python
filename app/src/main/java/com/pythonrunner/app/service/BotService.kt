@@ -35,6 +35,7 @@ class BotService : Service() {
                     // An import the app did not live to finish is undone first, never run half-applied.
                     BotController.recoverImportNow(this, id)
                     rt.ensureInstalled()
+                    BotController.refreshLinks(this, id)
                 },
                 createProcess = { onLine, onExit ->
                     val store = BotController.store(this, id)

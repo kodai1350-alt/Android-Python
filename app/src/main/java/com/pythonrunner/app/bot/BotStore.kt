@@ -20,6 +20,8 @@ class BotStore(val id: String, botsRoot: File, private val prefs: KeyValue) {
     val codeDir = File(dir, "code")
     val libsDir = File(dir, "libs")
     val manifestFile = File(dir, "shared.manifest")
+    /** What imports brought in (ImportRecord): everything else in code/ is the bot's memory. */
+    val importedFile = File(dir, "imported.manifest")
     val stagingDir = File(dir, "import-staging")
     val backupDir = File(dir, "import-backup")
     /** The bot's recycle bin (outside code/, so it never runs and is never shared). */

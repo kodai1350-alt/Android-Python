@@ -94,7 +94,7 @@ fun BotDetailScreen(
         done.requirements?.let { packages = it }
         mainFile = BotController.store(context, botId).mainFile
         filesVersion++
-        importNote = "✓ ${done.count}個のファイルを取り込みました" +
+        importNote = (if (done.isUpdate) "✓ 新しい版に更新しました（前の版は「ごみ箱」にあります）" else "✓ ${done.count}個のファイルを取り込みました") +
             if (done.requirements != null) "（requirements.txt が見つかりました：「ライブラリ」タブでまとめて入れられます）" else ""
         askRestart = done.botWasRunning
         onImportResultSeen()

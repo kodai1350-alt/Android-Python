@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,11 +27,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
-import com.pythonrunner.app.files.ImportPlan
+import com.pythonrunner.app.files.UpdateItem
+import com.pythonrunner.app.files.UpdatePlan
 import com.pythonrunner.app.files.Resolution
 import com.pythonrunner.app.service.ImportState
 
@@ -53,7 +56,9 @@ fun ImportButton(enabled: Boolean, onPickFile: () -> Unit, onPickFolder: () -> U
 @Composable
 fun ImportStateView(
     state: ImportState,
-    onConfirm: (resolution: Resolution, removeExtras: Boolean) -> Unit,
+    onConfirm: (Resolution) -> Unit,
+    onAnswerUpdate: (isUpdate: Boolean) -> Unit,
+    onUpdate: (keep: Set<String>) -> Unit,
     onCancel: () -> Unit,
     onClose: () -> Unit,
     onName: (String) -> Unit = {},
@@ -63,11 +68,9 @@ fun ImportStateView(
             Text("取り込み中 ${state.percent}%", fontSize = 13.sp)
             LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth())
         }
-        is ImportState.Confirm -> if (state.wholeBot) {
-            ImportCheckDialog(state.plan, { removeExtras -> onConfirm(Resolution.ReplaceAll, removeExtras) }, onCancel)
-        } else {
-            ReplaceOrSkipDialog(state.clashes, state.folderLabel, onDone = { onConfirm(it, false) }, onCancel = onCancel)
-        }
+        is ImportState.Confirm -> ReplaceOrSkipDialog(state.clashes, state.folderLabel, onDone = onConfirm, onCancel = onCancel)
+        is ImportState.AskUpdate -> AskUpdateDialog(state.name, onAnswerUpdate, onCancel)
+        is ImportState.ConfirmUpdate -> UpdateDialog(state.plan, onUpdate, onCancel)
         is ImportState.Failed -> Column {
             Text(state.message, color = Color(0xFFE03131), fontSize = 13.sp)
             TextButton(onClick = onClose) { Text("閉じる") }
@@ -77,61 +80,86 @@ fun ImportStateView(
     }
 }
 
-/**
- * What an import will do before it does it: what is replaced, how much is added, and the bot's files the
- * new ones lack (kept unless 「消す」 is chosen).
- */
+/** The picked folder or ZIP has a start file on top: most likely the bot's new version, not a folder to put in it. */
 @Composable
-private fun ImportCheckDialog(plan: ImportPlan, onConfirm: (removeExtras: Boolean) -> Unit, onCancel: () -> Unit) {
-    var removeExtras by remember(plan) { mutableStateOf(false) }
-    val added = plan.files.size - plan.overwrites.size
+private fun AskUpdateDialog(name: String, onAnswer: (isUpdate: Boolean) -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("取り込む前に確かめてください") },
+        title = { Text("『$name』の新しい版ですか？") },
         text = {
-            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (plan.overwrites.isNotEmpty()) {
-                    Text("置き換わるもの：${plan.overwrites.size} 個（古い方はごみ箱へ）", fontSize = 13.sp)
-                }
-                if (added > 0) Text("増えるもの：${added} 個", fontSize = 13.sp)
-                if (plan.extras.isNotEmpty()) {
-                    var all by remember(plan) { mutableStateOf(false) }
-                    Text("今のBotにあって、新しいフォルダにないファイル（${plan.extras.size} 個）", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("スマホで登録した音や、Botが作ったデータなどです。", fontSize = 12.sp, color = Color.DarkGray)
-                    (if (all) plan.extras else plan.extras.take(5)).forEach { Text("・$it", fontSize = 13.sp) }
-                    if (!all && plan.extras.size > 5) {
-                        TextButton(onClick = { all = true }) { Text("…ほか ${plan.extras.size - 5} 個を見る", fontSize = 13.sp) }
-                    }
-                    Text("このファイルをどうしますか？", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    listOf(
-                        Triple(false, "残す（おすすめ）", "新しいファイルを入れて、このファイルもそのまま使います。"),
-                        Triple(true, "削除する", "新しいフォルダと同じ中身にします。このファイルはごみ箱に入ります（ファイル画面のごみ箱から戻せます）。"),
-                    ).forEach { (value, label, note) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().selectable(selected = removeExtras == value, onClick = { removeExtras = value }),
-                        ) {
-                            RadioButton(selected = removeExtras == value, onClick = { removeExtras = value })
-                            Column {
-                                Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (value) Color(0xFFC92A2A) else Color.Unspecified)
-                                Text(note, fontSize = 12.sp, color = Color.DarkGray)
-                            }
-                        }
-                    }
-                }
-                Text(
-                    "アプリが入れた部品（node_modules・.venv）と、アプリの中だけのファイル（secure.key など）は、いつも残ります。",
-                    fontSize = 12.sp, color = Color.DarkGray,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("選んだものは、Bot全体のように見えます。", fontSize = 13.sp)
+                Button(onClick = { onAnswer(true) }, modifier = Modifier.fillMaxWidth()) { Text("はい、新しい版に更新する") }
+                Text("Botの記憶は残ります。前の版はごみ箱に入ります。", fontSize = 12.sp, color = Color.DarkGray)
+                OutlinedButton(onClick = { onAnswer(false) }, modifier = Modifier.fillMaxWidth()) { Text("いいえ、中に追加するだけ") }
+                Text("今のファイルはそのままで、選んだものを中に入れます。", fontSize = 12.sp, color = Color.DarkGray)
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(removeExtras) }) {
-                if (removeExtras) Text("取り込んで ${plan.extras.size} 個を削除", color = Color(0xFFC92A2A)) else Text("取り込む")
-            }
-        },
+        confirmButton = {},
         dismissButton = { TextButton(onClick = onCancel) { Text("やめる") } },
     )
+}
+
+/**
+ * Before an update: the bot's memory that stays and the old files that go to the bin, each with a tick to
+ * change that. Without a record of earlier imports the lists are a guess, and the dialog says so.
+ */
+@Composable
+private fun UpdateDialog(plan: UpdatePlan, onUpdate: (keep: Set<String>) -> Unit, onCancel: () -> Unit) {
+    var keep by remember(plan) { mutableStateOf(plan.memory.map { it.path }.toSet()) }
+    fun toggle(path: String) {
+        keep = if (path in keep) keep - path else keep + path
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("新しい版に更新します") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (plan.mainFile == null) {
+                    Text(
+                        "⚠ 選んだものの中に、最初に実行するファイル（main.py など）が見つかりません。選んだフォルダが合っているか確かめてください。",
+                        fontSize = 13.sp, color = Color(0xFFC92A2A), fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text("新しい版：${plan.files.size} 個のファイル", fontSize = 13.sp)
+                if (plan.isGuess && (plan.memory.isNotEmpty() || plan.old.isNotEmpty())) {
+                    Text(
+                        "このBotを更新するのは初めてなので、記憶かどうかは予想です。残したいものに ✓ が付いているか確かめてください（次からは自動で分かります）。",
+                        fontSize = 12.sp, color = Color(0xFFD9480F),
+                    )
+                }
+                FileChoices("✓ が付いたものは残ります（Botの記憶）", plan.memory, keep, ::toggle) { null }
+                if (plan.memory.isEmpty()) Text("Botの記憶（Botが書いたファイル）は見つかりませんでした", fontSize = 13.sp)
+                if (plan.lockedCount > 0) Text("ほかに、鍵やデータベース ${plan.lockedCount} 個も必ず残ります。", fontSize = 12.sp, color = Color.DarkGray)
+                FileChoices("前の版のファイル（ごみ箱に入ります）", plan.old, keep, ::toggle) {
+                    if (plan.replaced(it)) "新しい版のものに替わります" else null
+                }
+                Text("動いているBotは、更新の間だけ止めます。前の版は、ファイル画面の「ごみ箱」から戻せます。", fontSize = 12.sp, color = Color.DarkGray)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onUpdate(keep) }) { Text("更新する") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("やめる") } },
+    )
+}
+
+@Composable
+private fun FileChoices(title: String, items: List<UpdateItem>, keep: Set<String>, onToggle: (String) -> Unit, note: (UpdateItem) -> String?) {
+    if (items.isEmpty()) return
+    var all by remember(items) { mutableStateOf(false) }
+    Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    (if (all) items else items.take(5)).forEach { item ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().toggleable(value = item.path in keep, onValueChange = { onToggle(item.path) }),
+        ) {
+            Checkbox(checked = item.path in keep, onCheckedChange = null, modifier = Modifier.padding(6.dp))
+            Column {
+                Text(item.path, fontSize = 13.sp)
+                note(item)?.let { Text(it, fontSize = 11.sp, color = Color.DarkGray) }
+            }
+        }
+    }
+    if (!all && items.size > 5) TextButton(onClick = { all = true }) { Text("…ほか ${items.size - 5} 個を見る", fontSize = 13.sp) }
 }
 
 /** The new bot's name, prefilled from the picked file or folder; the folder in PythonRunner gets it too. */

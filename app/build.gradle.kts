@@ -62,6 +62,8 @@ dependencies {
     implementation(libs.coroutines.android)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
+    // Android has org.json built in; plain JVM tests need a real one.
+    testImplementation(libs.json)
 }
 
 // ---------------------------------------------------------------------------

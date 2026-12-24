@@ -31,6 +31,14 @@ object BotParts {
         Files.createSymbolicLink(link.toPath(), python.toPath())
     }
 
+    /** After an update of the app its Python lies elsewhere: every .venv/bin/python made here follows. */
+    fun relinkVenvs(codeDir: File, python: File) {
+        for (dir in requirementFiles(codeDir).map { it.parentFile!! }) {
+            val link = venvPython(dir).toPath()
+            if (Files.isSymbolicLink(link) && Files.readSymbolicLink(link) != python.toPath()) linkVenvPython(dir, python)
+        }
+    }
+
     private fun find(codeDir: File, name: String): List<File> =
         codeDir.walkTopDown()
             .onEnter { it == codeDir || it.name !in BotImporter.SKIPPED_FOLDERS }

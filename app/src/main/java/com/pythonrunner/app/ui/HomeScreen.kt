@@ -65,7 +65,7 @@ fun HomeScreen(imports: ImportActions, onOpen: (String) -> Unit, onSettings: () 
     val sharedStates by BotController.sharedStates.collectAsStateWithLifecycle()
     val unlisted by BotController.unlistedFolders.collectAsStateWithLifecycle()
     val importState by BotController.importState.collectAsStateWithLifecycle()
-    val importBusy = importState is ImportState.Working || importState is ImportState.Confirm || importState is ImportState.ChooseName
+    val importBusy = importState.isBusy
     // Runs the add once the "more than 10" note was answered (or right away).
     var pendingAdd by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -85,6 +85,8 @@ fun HomeScreen(imports: ImportActions, onOpen: (String) -> Unit, onSettings: () 
             Text("Python Runner", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             TextButton(onClick = onSettings) { Text("⚙ 設定", fontSize = 16.sp) }
         }
+
+        AppUpdateBanner()
 
         val states = bots.map { runStates[it.id] ?: BotRunState() }
         Summary(

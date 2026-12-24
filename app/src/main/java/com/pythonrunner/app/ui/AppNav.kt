@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.pythonrunner.app.service.BotController
 import com.pythonrunner.app.service.ImportState
+import com.pythonrunner.app.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -105,7 +106,10 @@ fun AppNav() {
     // added) without any button: a cheap fingerprint every few seconds, the full comparison only when it
     // moved. Bringing changes in still needs 反映する.
     var hasStorage by remember { mutableStateOf(BotController.hasSharedStorageAccess(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { hasStorage = BotController.hasSharedStorageAccess(context) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasStorage = BotController.hasSharedStorageAccess(context)
+        AppUpdater.check(context, quietly = true)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(hasStorage, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -121,7 +125,9 @@ fun AppNav() {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             ImportStateView(
                 importState,
-                onConfirm = { resolution, removeExtras -> BotController.confirmImport(context, resolution, removeExtras) },
+                onConfirm = { BotController.confirmImport(context, it) },
+                onAnswerUpdate = { BotController.answerUpdate(context, it) },
+                onUpdate = { BotController.confirmUpdate(context, it) },
                 onCancel = { BotController.cancelImport(context) },
                 onClose = { BotController.finishImport() },
                 onName = { BotController.confirmName(context, it) },
